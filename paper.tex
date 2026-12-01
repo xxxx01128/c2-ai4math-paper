@@ -1,0 +1,395 @@
+% =====================================================================
+%  C2 Challenge — AI for Math 论文
+%  Title: From Natural Language to Verifiable Reasoning:
+%         A Semantic Reduction Framework for Reliable AI for Mathematics
+%  Compile: pdflatex paper.tex && bibtex paper && pdflatex paper.tex && pdflatex paper.tex
+%  (also works with xelatex; no CJK characters in this file)
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usepackage[numbers,round,sort&compress]{natbib}
+\usepackage{microtype}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{definition}{Definition}
+\newtheorem{remark}{Remark}
+\newcommand{\IR}{\mathcal{L}_{\mathrm{IR}}}
+\newcommand{\sem}[1]{[\![#1]\!]}
+\newcommand{\red}{\mathcal{R}}
+\newcommand{\render}{\rho}
+\newcommand{\Ent}{\models}
+\newcommand{\tool}[1]{\textsc{#1}}
+
+\title{\bfseries From Natural Language to Verifiable Reasoning:\\ A Semantic Reduction Framework for Reliable AI for Mathematics}
+\author{Heng-Hui Liu\thanks{Position paper prepared for the AI4Math reliability track; author affiliation and contact details to be completed at submission.}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Large language models now produce mathematical arguments that read as correct and are nevertheless wrong at a rate that neither accuracy benchmarks nor post-hoc proof checking can bound. We argue that this reliability gap is not primarily a generation problem and not primarily a checking problem: it is a \emph{semantic reduction} problem, located in the step that turns informal prose into an object a machine can check. We formalise a three-layer decomposition of AI-for-mathematics systems---generation, semantic reduction, verification---and show that the middle layer carries the obligations (soundness, typing, invertibility, composability) that make the outer layers meaningful. Failures of this layer do not surface as wrong answers but as \emph{no handle to verify}, which is why verification coverage, not accuracy, is the quantity that separates superficially impressive systems from dependable ones. Building on that analysis we propose a framework consisting of (i) a typed intermediate representation with explicit domains, quantifier scope and constraint declarations, (ii) a generate--reduce--verify--render pipeline in which natural language is only the interface, and (iii) a bidirectional consistency requirement together with a measurable alignment loss. We contribute an anchoring proposition that fixes exactly what a verified intermediate object buys, a five-class taxonomy of reduction failures with detection tests, and a twelve-item reliability checklist. We further specify a replication protocol on GSM8K, MATH and miniF2F with three metrics---accuracy, verifiability and consistency---and state explicitly that this paper reports a framework and a protocol, not empirical results. Our claim is deliberately bounded: reduction soundness is relative to a declared interpretation, and no amount of formal checking removes that dependency.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Mathematical text is the hardest natural language to trust. A proof either establishes its claim or it does not, and the reader is expected to check. When the author is a language model, the reader can no longer perform that check at the required rate: models produce fluent, well-typed-looking arguments whose errors are local, plausible, and often invisible to the same model that produced them \citep{cobbe2021gsm8k,lightman2024verify}. Two families of remedies are in use. The first keeps the model in natural language and adds a judge---a verifier, a reward model, or self-consistency over samples \citep{cobbe2021gsm8k,lightman2024verify}. The second leaves natural language and asks an external checker---a proof assistant, a computer algebra system, an SMT solver---to certify a formal artefact \citep{demoura2021lean4,mathlib2020,yang2023leandojo,trinh2024alphageometry}.
+
+Neither remedy, as usually implemented, answers the question that matters for reliability: \emph{what fraction of the model's claims ever reach a check at all?} A verifier that ranks candidate solutions answers a multiple-choice question over samples the model already produced; it cannot certify that the samples mean what the problem says. A proof assistant certifies its input, but says nothing about whether the input formalises the intended statement---and the translation step is exactly where competition-level systems lose most of their cases \citep{wu2022autoformalization,jiang2022dsp,zheng2022minif2f}.
+
+We therefore take the reliability problem to be a problem of \emph{interfaces}. Between the prose a user reads and the object a machine checks there must sit a layer whose job is to make meaning explicit, typed, and reversible. We call it the \emph{semantic reduction layer}, and this paper argues that it, rather than generation quality or checker strength, is the binding constraint on reliable AI for mathematics.
+
+\paragraph{Thesis.} Reliability cannot be obtained by final verification alone. A system is reliable only if every claim it makes is reduced to a checkable object, and if the reduction is auditable in both directions. Verification without reduction yields either silence (nothing to check) or false assurance (the wrong thing was checked).
+
+\paragraph{Contributions.}
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt]
+  \item A three-layer decomposition of AI4Math systems with explicit interface obligations for each layer (\S\ref{sec:layers}), and a mapping of representative systems onto it (Table~\ref{tab:mapping}).
+  \item An argument, with a coverage-based criterion, that semantic reduction is the bottleneck (\S\ref{sec:bottleneck}), supported by a five-class taxonomy of reduction failures (Table~\ref{tab:taxonomy}) and by robustness evidence from perturbation studies \citep{mirzadeh2025gsmsymbolic}.
+  \item A framework: a typed intermediate representation (\S\ref{sec:ir}), a generate--reduce--verify--render pipeline (\S\ref{sec:pipeline}), bidirectional consistency with an alignment loss (\S\ref{sec:bidir}), and an anchoring proposition that states precisely what a verified IR object guarantees (\S\ref{sec:anchor}).
+  \item A twelve-item reliability checklist and a replication protocol with measurable metrics (\S\ref{sec:exp}), together with an explicit statement of what this paper does \emph{not} claim.
+\end{enumerate}
+
+\section{A Three-Layer Decomposition}
+\label{sec:layers}
+
+We model any AI4Math system as a composition of three layers. The decomposition is not a taxonomy of tools but a statement about where obligations live.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=11mm,every node/.style={font=\small},
+  layer/.style={draw,rounded corners=2pt,fill=gray!6,minimum width=7.4cm,minimum height=10mm,align=center},
+  arr/.style={-{Stealth[length=2.4mm]},thick}]
+  \node[layer] (gen) {\textbf{Layer 1: Generation} \quad natural language, untyped, probabilistic};
+  \node[layer,below=of gen] (red) {\textbf{Layer 2: Semantic Reduction} \quad typed IR, explicit scope, constraints};
+  \node[layer,below=of red] (ver) {\textbf{Layer 3: Verification} \quad derivability, constraint satisfaction};
+  \node[layer,below=of ver,fill=white,dashed] (ren) {\textbf{Rendering} \quad IR $\rightarrow$ natural language, traceable};
+  \draw[arr] (gen) -- node[right,font=\scriptsize]{claim + sketch} (red);
+  \draw[arr] (red) -- node[right,font=\scriptsize]{checkable object} (ver);
+  \draw[arr] (ver) -- node[right,font=\scriptsize]{verdict + certificate} (ren);
+  \draw[arr,dashed] (ren.east) to[out=0,in=0,looseness=1.6] node[right,font=\scriptsize,align=left,fill=white,inner sep=1pt]{round-trip\\[-1pt]audit} (red.east);
+\end{tikzpicture}
+\caption{The four-stage pipeline induced by the three-layer model. The dashed edge is the bidirectional-consistency audit; without it, a verified object certifies something other than the claim that was made.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Layer 1: Generation}
+\label{sec:gen}
+
+The generation layer maps a problem statement $p$ to a candidate argument $c$ in natural language: a chain of thought, a proof sketch, a sequence of algebra steps \citep{wei2022cot}. Its characteristic properties are that it is \emph{probabilistic} (the same input yields different outputs), \emph{untyped} (any token may follow any token), and \emph{informal} (symbols carry context-dependent meaning). These are not defects to be engineered away; they are what makes the layer useful, because untyped generation has high recall over problem distributions and can exploit background knowledge that no formal system encodes.
+
+The layer's obligation is therefore narrow and achievable: produce candidates that a reduction step \emph{can} process, and record enough structure that reduction is cheap. Practically this means asking for explicit quantifier scope, declared domains, and named intermediate quantities rather than prose abbreviations---a prompt-level design choice we treat as part of the framework (\S\ref{sec:pipeline}) rather than as an implementation detail.
+
+\subsection{Layer 2: Semantic Reduction}
+\label{sec:reduction}
+
+The reduction layer maps informal mathematics to a formal object: a formula in first- or higher-order logic, a program in a domain-specific language, a typed intermediate representation, or a proof object in a dependently typed calculus. Write $\red$ for a reduction map and $\render$ for a renderer. The theoretical grounding is the Curry--Howard correspondence: propositions are types and proofs are programs, so a certificate that a term inhabits a type is a proof that the corresponding proposition holds \citep{wadler2015props}. This is what licenses the claim that checking a term checks a claim, provided the term was built from the claim.
+
+The layer carries four obligations that are easy to state and hard to satisfy.
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Soundness.} The formal object must entail the intended reading of the informal statement, not some neighbouring reading.
+  \item \textbf{Typing.} Every symbol must be assigned a type and every operator applied within its domain; missing types are where silent coercion lives.
+  \item \textbf{Invertibility.} Rendering the formal object back must return the original meaning, so that a reader can audit the reduction without reading the formal syntax.
+  \item \textbf{Composability.} The representation must compose: sub-results must be reusable as lemmas, and a reduction of a multi-step argument must be assembled from reductions of its steps, or the layer cannot scale beyond toy problems.
+\end{enumerate}
+
+Its characteristic challenges are correspondingly structural: \emph{ambiguity} (quantifier scope, which reading of ``for all'' is meant, overloaded notation), \emph{missing typing} (an integer that becomes a real, a finite set that becomes infinite, a total function that is only partial), and \emph{non-invertibility} (a reduction that silently chooses one reading and discards the alternatives). None of these produces a wrong answer directly; all of them produce a formal object that is checkable and irrelevant.
+
+\subsection{Layer 3: Verification}
+\label{sec:verification}
+
+The verification layer decides properties of the reduced object: internal \emph{consistency}, \emph{derivability} in a formal system, \emph{factual grounding} against a trusted source, and \emph{constraint satisfaction} against declared side conditions. Tools include proof assistants such as Coq \citep{bertot2004coqart}, Agda \citep{bove2009agda} and Lean~4 with its mathematical library \citep{demoura2021lean4,mathlib2020}, as well as SMT and symbolic solvers for decidable fragments.
+
+Verification is the layer where certainty is genuinely available, and it is also the layer where certainty is most often misattributed. A checker is sound with respect to its input; it has no opinion about the input's provenance. Every published result that pairs a strong checker with a weak formalisation inherits exactly this gap \citep{wu2022autoformalization}.
+
+\begin{table}[t]
+\centering
+\small
+\caption{Representative systems mapped onto the three layers. A dash marks a layer the system does not implement as a distinct component; ``implicit'' marks a layer that exists but is not audited.}
+\label{tab:mapping}
+\begin{tabular}{@{}p{4.6cm}p{2.5cm}p{3.6cm}p{3.4cm}@{}}
+\toprule
+System family & Layer 1 & Layer 2 & Layer 3 \\
+\midrule
+Verifier re-ranking (GSM8K) \citep{cobbe2021gsm8k} & sampling & --- & implicit (learned judge) \\
+Process supervision \citep{lightman2024verify} & step sampling & --- & implicit (step judge) \\
+Program-of-thought / PAL \citep{chen2023pot,gao2023pal} & NL--code mixing & partial (executable program) & execution, no specification \\
+Draft--Sketch--Prove \citep{jiang2022dsp} & informal proof & formal sketch & tactic search \\
+Autoformalisation \citep{wu2022autoformalization} & statement & Isabelle/HOL statement & prover \\
+LeanDojo retrieval \citep{yang2023leandojo} & --- & Lean proof state & Lean kernel \\
+AlphaGeometry \citep{trinh2024alphageometry} & neural guidance & domain-specific construction language & symbolic deduction engine \\
+This framework & typed prompting & typed IR with round-trip audit & kernel or solver with certificate \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{The Bottleneck: Semantic Reduction}
+\label{sec:bottleneck}
+
+\subsection{Why failures surface as silence, not as errors}
+
+Consider a three-stage system and a claim $c$ whose intended interpretation is $I$. Three outcomes are possible. If reduction succeeds and verification rejects, the system reports a \emph{failure}, and the error is localisable. If reduction succeeds and verification accepts, the system reports a \emph{certificate}. If reduction fails, the system has no object to submit; the usual engineering response is to fall back to the unverified natural-language argument and report \emph{success by appearance}. The third outcome is invisible in accuracy tables and is the dominant failure mode in practice, because systems are optimised end-to-end on final-answer accuracy and a fallback path that converts an unverifiable case into an apparently answered one is rewarded.
+
+\begin{definition}[Verification coverage]
+\label{def:coverage}
+For a system $S$ and a claim set $C$, let $C_{\mathrm{red}}\subseteq C$ be the claims that reach a verification call in which a formal object is submitted to a checker whose soundness is assumed. The verification coverage of $S$ on $C$ is $\mathrm{cov}(S,C)=|C_{\mathrm{red}}|/|C|$. Claims in $C\setminus C_{\mathrm{red}}$ are counted as unverified regardless of whether the system outputs an answer for them.
+\end{definition}
+
+Coverage is the quantity that separates systems that are \emph{verified} from systems that are \emph{verifiable in principle}. A system can report high accuracy and zero coverage: an unverified answer is not a partial certificate, it is a guess with a fluent surface.
+
+\subsection{Evidence that the middle layer is where reality breaks}
+
+Two lines of published evidence support the diagnosis without requiring new experiments from us.
+
+First, reduction is measurably lossy at the interface. In autoformalisation studies, only about a quarter of competition statements were translated perfectly to a formal specification in the evaluated setting, and the failures were concentrated in exactly the ambiguity and typing categories above rather than in the mathematics \citep{wu2022autoformalization}. Proof-sketches improve automated proving substantially relative to unguided search \citep{jiang2022dsp}, which shows that the informal-to-formal interface carries real information; but the same result shows that the gain is bounded by how faithfully the sketch is formalised.
+
+Second, generation is fragile in ways that mimic semantic drift. Under meaning-preserving perturbations---changing only numeric values, adding an irrelevant clause---the accuracy of strong models drops sharply, with reported declines up to sixty-five percent on irrelevant-clause variants \citep{mirzadeh2025gsmsymbolic}. The authors read this as pattern matching rather than reasoning. From the present perspective the mechanism is more specific: the model regenerates a \emph{reduction} of the problem from surface cues, and when the surface changes the reduction changes while the formal content does not. A pipeline that fixes the reduction before generation---binding quantities to typed slots, deciding quantifier scope once---removes precisely the degrees of freedom that the perturbation exploits.
+
+\begin{remark}
+Neither result alone establishes that reduction should be a first-class layer. Together they establish something weaker but sufficient for the argument: the interface is lossy in a measurable way, and surface-level instability behaves like interface failure. Our framework is the natural repair, not the only possible one.
+\end{remark}
+
+\section{Proposed Framework}
+\label{sec:framework}
+
+\subsection{A typed intermediate representation}
+\label{sec:ir}
+
+The representation $\IR$ is a tuple $(T,\Sigma,\Delta,\Gamma)$: a type system $T$, a signature $\Sigma$ assigning types to constants and operators, an operational semantics $\Delta$ (the rules by which terms reduce and are checked), and a constraint set $\Gamma$ recording side conditions. Four design principles distinguish it from a plain formalisation dump.
+
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Types guard meaning.} Type errors are the cheapest available signal of semantic drift: an integer coerced to a real silently changes a divisibility claim into a statement about reals.
+  \item \textbf{Scope is explicit.} Every quantifier carries its domain and the reduction records whether the domain is finite or infinite, nonempty or possibly empty.
+  \item \textbf{Partiality is declared.} Functions are marked total or partial, and partiality generates obligations rather than exceptions.
+  \item \textbf{Constraints are first-class.} Non-negativity, integrality, distinctness and non-degeneracy conditions are stored in $\Gamma$, not smuggled into prose as ``clearly''.
+\end{enumerate}
+
+Candidate forms satisfy these principles to different degrees: a DSL gives the strongest typing and the worst coverage; an abstract syntax tree over a general language gives coverage and weak types; proof objects give the strongest guarantees inside one kernel; workflow graphs give composability across heterogeneous tools. Our framework is deliberately agnostic, requiring only that whichever form is chosen admits a renderer and a checker.
+
+\begin{verbatim}
+% IR fragment (illustrative, not a complete grammar)
+claim  c17 : forall (n : Nat), n % 3 = 0 -> exists (k : Nat), n = 3 * k
+domain n  : Nat, finite? no, nonempty? yes
+constraint n >= 0
+step   s1 : assume h : n % 3 = 0
+step   s2 : witness k := n / 3        % partiality: division defined by h
+goal   s3 : n = 3 * k
+check  s3 by ring_nf using h, s2
+render c17 -> "Any natural number divisible by three is three times
+                some natural number."
+\end{verbatim}
+
+The fragment is intentionally mundane. Its value is that every element that a reader would otherwise have to infer---domain, sign, divisibility witness, the use of the hypothesis in the division---is written down and therefore checkable.
+
+\subsection{Pipeline}
+\label{sec:pipeline}
+
+The pipeline has four stages, shown in Figure~\ref{fig:pipeline}.
+
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Reduce} the claim to $\IR$ before generating an argument. Reduction is a separate call with its own prompt and its own audit; it does not share a context window with the proof search.
+  \item \textbf{Generate} the argument \emph{inside} $\IR$: proof steps, tactic scripts, or program terms. Generation is now typed, so an ill-typed step is rejected locally rather than five steps later.
+  \item \textbf{Verify} with a kernel or solver, producing a verdict plus a certificate object (the checked term, the unsat core, the constraint solution).
+  \item \textbf{Render} the certificate back into natural language, preserving step identifiers, so that a human reader can follow the argument and, crucially, compare it with the original claim.
+\end{enumerate}
+
+The key idea is an inversion of roles: natural language is the interface, the IR is the execution core. This inverts the customary design in which a formal system is a bolt-on verifier for a natural-language generator.
+
+\subsection{Bidirectional consistency}
+\label{sec:bidir}
+
+Reduction that only goes one way is a black box. We require the round trip to be auditable:
+\begin{equation}
+\label{eq:roundtrip}
+\render(\red(c))\;\equiv_{I}\;c ,
+\end{equation}
+where $\equiv_{I}$ denotes equivalence under the declared interpretation $I$, checked by a human or a model judge on a fixed rubric. Two properties follow from \eqref{eq:roundtrip}: \emph{interpretability} (a mathematician who does not read the formal syntax can still audit the reduction) and \emph{traceability} (each sentence of the rendered argument is attached to a step identifier, so a reader who disputes a line can inspect the corresponding term).
+
+To make the requirement measurable rather than aspirational, define the alignment loss
+\begin{equation}
+\label{eq:alignloss}
+L_{\mathrm{align}}(c) \;=\; \lambda_{1}\, \frac{|V_{\mathrm{type}}|}{|\Sigma_{\mathrm{used}}|}
+\;+\; \lambda_{2}\, \frac{|V_{\mathrm{cons}}|}{|\Gamma|}
+\;+\; \lambda_{3}\, \bigl(1-\mathrm{sim}(\render(\red(c)), c)\bigr),
+\end{equation}
+where $V_{\mathrm{type}}$ and $V_{\mathrm{cons}}$ are type and constraint violations emitted by the checker, $\mathrm{sim}$ is a rubric-based semantic similarity in $[0,1]$, and the $\lambda_{i}$ weight the three failure channels. A system reports an \emph{alignment certificate} for a claim when the checker accepts and $L_{\mathrm{align}}$ is below a threshold fixed before the run. The weights are a design parameter; the point of \eqref{eq:alignloss} is that the third channel cannot be dropped without losing the audit.
+
+\subsection{What a verified IR object actually buys}
+\label{sec:anchor}
+
+The framework's central claim is conditional, and it is worth stating precisely so that it is not over-read.
+
+\begin{proposition}[Anchoring]
+\label{prop:anchor}
+Let $\red$ be sound for claim $c$ under interpretation $I$, meaning $\sem{\red(c)}\Ent\sem{c}_{I}$, and let $V$ be a checker sound for $\IR$. If $V$ accepts $\red(c)$ and the round trip \eqref{eq:roundtrip} holds, then $c$ is valid under $I$; if $V$ rejects and $\red$ is sound, then $c$ is not derivable in $\IR$ from the declared hypotheses.
+\end{proposition}
+
+\begin{proof}[Proof sketch]
+Soundness of $\red$ gives $\sem{\red(c)}\Ent\sem{c}_{I}$; soundness of $V$ gives $\sem{\red(c)}$ is true whenever $V$ accepts; transitivity of entailment yields validity of $c$ under $I$. The rejection direction is the contrapositive of derivability preservation, and requires in addition that $\red$ preserve hypotheses, which is the composability obligation of \S\ref{sec:reduction}. The round-trip hypothesis is needed only to exclude the case in which a sound reduction of a statement other than $c$ is verified.
+\end{proof}
+
+Three boundary conditions must be stated, because they are where reliability claims usually fail.
+
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Relative soundness.} ``$c$ is valid under $I$'' is a statement about an interpretation, not about the author's intent. If $I$ is wrong, the certificate is a correct proof of the wrong statement. Reduction soundness is therefore an empirical property of a translation process, not a theorem, and it must be measured.
+  \item \textbf{Judge circularity.} If a model judges $\mathrm{sim}$ in \eqref{eq:alignloss}, the audit inherits the judge's biases. Human adjudication on a stratified sample is required to calibrate it, and the judge must not be the model that produced the argument.
+  \item \textbf{No totality.} Coverage is bounded by the representable fragment. Claims outside the fragment are honestly unverified, and a system that reports them as verified has traded coverage for appearance.
+\end{enumerate}
+
+\subsection{Failure taxonomy and checklist}
+\label{sec:taxonomy}
+
+\begin{table}[t]
+\centering
+\small
+\caption{The SR-5 taxonomy of semantic-reduction failures, with a detection test and a mitigation for each class. The taxonomy is the framework's smallest original contribution and is intended to be used as an annotation scheme for error analysis.}
+\label{tab:taxonomy}
+\begin{tabular}{@{}p{2.5cm}p{3.4cm}p{4.0cm}p{4.0cm}@{}}
+\toprule
+Class & Typical form & Detection test & Mitigation \\
+\midrule
+SR-1 Ambiguity & Quantifier scope, overloaded notation, ``for all'' over an implicit domain & Render back and diff against the source; ask for both readings & Force explicit binder syntax; enumerate readings \\
+SR-2 Missing typing & Integer used as real, finite set treated as infinite, total function that is partial & Type checker on the reduced term & Type annotations at reduction time, not at proof time \\
+SR-3 Non-invertibility & Reduction silently picks one reading and discards alternatives & Round-trip similarity below threshold & Keep alternative reductions; require the renderer to be total on the fragment \\
+SR-4 Non-compositional grounding & Steps reduced independently, dependencies lost & Remove a step and re-verify; the downstream proof should break & Reduce the argument as a graph with explicit dependencies \\
+SR-5 Silent approximation & A hard claim replaced by a nearby easy one (``approximately'', ``without loss'') & Compare statement strength before and after reduction & Mark approximations as hypotheses in $\Gamma$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:taxonomy} lists five classes with a detection test for each. The tests are deliberately cheap and mechanical, because the failure mode they target is invisible to accuracy metrics: none of SR-1 to SR-5 changes a final answer, and all of them change what was proved. The taxonomy is offered as an annotation scheme for error analysis rather than as a partition; a single case can exhibit several classes at once.
+
+Operationalising the taxonomy gives the twelve-item checklist we call ARC-12 (Anchored Reduction Checklist), reproduced in Appendix~\ref{app:arc}. Items 1--4 concern the reduction call (explicit scope, declared domains, typed constants, declared side conditions); items 5--8 concern the object (well-typedness, no silent coercion, composability, retained alternatives); items 9--12 concern the audit (round trip performed, renderer total on the fragment, judge independent of the generator, coverage reported alongside accuracy). The checklist is meant to be applied before a system is described as verified, which is the practical form of the paper's thesis.
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Informal reasoning.} Chain-of-thought prompting established that intermediate natural-language steps improve multi-step accuracy \citep{wei2022cot}; process supervision showed that judging steps beats judging answers \citep{lightman2024verify}. Both operate entirely in Layer~1 and inherit its unverifiability. Our position is not that they are superseded---they generate the candidates the rest of the pipeline needs---but that they cannot by themselves produce certificates.
+
+\paragraph{Programs as an intermediate form.} Program-of-thought and program-aided language models move computation out of the model and into an interpreter \citep{chen2023pot,gao2023pal}. This is a genuine reduction layer: the program is checkable by execution. It is however a \emph{partial} reduction, because execution checks the computation, not the specification---a program that computes the wrong quantity executes perfectly.
+
+\paragraph{Formal mathematics.} Proof assistants and their libraries provide the strongest available checkers \citep{demoura2021lean4,mathlib2020,bertot2004coqart,bove2009agda}. Retrieval-augmented proving \citep{yang2023leandojo} and neural provers \citep{polu2020gptf} made them usable at scale, and benchmarks such as miniF2F and ProofNet standardised evaluation \citep{zheng2022minif2f,azerbayev2023proofnet}. The gap we target is upstream: statement-level formalisation, where autoformalisation studies measured the loss directly \citep{wu2022autoformalization,jiang2022dsp}.
+
+\paragraph{Neuro-symbolic systems.} AlphaGeometry is the clearest existence proof that a typed, domain-specific reduction plus a symbolic engine outperforms either alone, solving twenty-five of thirty olympiad geometry problems in the evaluated set \citep{trinh2024alphageometry}. It also illustrates the framework's boundary: the construction language is designed for geometry, so coverage outside the domain is empty by construction rather than by failure.
+
+\paragraph{Critiques of reported capability.} Perturbation-based evaluations reframed benchmark accuracy as a measurement of pattern matching \citep{mirzadeh2025gsmsymbolic}, and formal benchmarks exposed the distance between informal and formal statements \citep{zheng2022minif2f,azerbayev2023proofnet}. We read these as measurements of the interface, and use them as evidence rather than as competitors.
+
+\paragraph{Difference from prior frameworks.} Existing work treats formalisation as preprocessing, a step to be optimised in service of downstream proving. We treat it as the system's semantic core with its own obligations, its own failure taxonomy and its own audit. The claim is narrower than ``formal methods solve reliability'' and stronger than ``better prompting improves accuracy'': reliability is a property of the interface, and interfaces must be designed and measured.
+
+\section{Applications}
+\label{sec:applications}
+
+\paragraph{Automated theorem proving.} The pipeline maps directly: an informal proof is reduced to a typed sketch, the sketch constrains tactic search, and the kernel's acceptance is the certificate. The framework's contribution here is the audit: a prover that reports success must also report the alignment loss of the sketch it proved, otherwise it may have proved a strengthened variant.
+
+\paragraph{Word-problem solving.} A word problem is reduced to a typed program with declared units and domains; the solver executes it; the renderer reads the solution back as prose. Units are the interesting case: they are types, and unit errors are caught before execution rather than after a wrong number is produced.
+
+\paragraph{AI in education.} Student answers can be reduced to IR and graded against a reference reduction, which changes grading from string comparison to semantic comparison. This is the most socially consequential application and the one with the clearest ethical boundary: a grader that reports a semantic mismatch must show the student the reduction it attributed to them, and must allow the student to dispute it. Grading without a renderable reduction is automated misattribution.
+
+\paragraph{Verifiable agent workflows.} Any agent that plans with quantities---budgets, schedules, resource constraints---faces the same interface problem. A workflow graph whose edges carry typed quantities is a reduction of the plan, and constraint satisfaction is a check of it; the framework transfers, with coverage as the honest bound.
+
+\section{Experimental Design}
+\label{sec:exp}
+
+This section specifies a protocol. \textbf{We report no empirical results in this paper}: the numbers below are design parameters, and inserting illustrative outcomes would defeat the paper's argument about provenance. The protocol is written so that a third party can run it and report coverage alongside accuracy.
+
+\paragraph{Research questions.}
+\begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{RQ1 (coverage).} Does an IR-first pipeline raise verification coverage relative to a chain-of-thought baseline at equal or better accuracy?
+  \item \textbf{RQ2 (detection).} Does the round-trip audit detect errors that a final-answer checker accepts?
+  \item \textbf{RQ3 (stability).} Does fixing the reduction before generation reduce sensitivity to meaning-preserving perturbations?
+\end{itemize}
+
+\paragraph{Data.} GSM8K (grade-school word problems) and MATH (competition problems) provide the informal side \citep{cobbe2021gsm8k,hendrycks2021math}; miniF2F provides the formal side for theorem-proving variants \citep{zheng2022minif2f}. For RQ3 we use template-generated variants in the manner of \citet{mirzadeh2025gsmsymbolic}: value substitution, irrelevant-clause insertion, and paraphrase. Splits are fixed and released with the protocol.
+
+\paragraph{Variants.} A: chain-of-thought, answer only. B: chain-of-thought with a verifier re-ranking samples. C: reduction to $\IR$, generation inside $\IR$, kernel check, no round trip. D: C plus the round-trip audit and alignment certificate. Ablations remove the type checker, the constraint set, and the renderer in turn.
+
+\paragraph{Metrics.} \emph{Accuracy} is final-answer correctness against the reference. \emph{Verifiability} is $\mathrm{cov}$ from Definition~\ref{def:coverage}, reported with a Wilson interval. \emph{Consistency} is agreement of the reduced statement with its rendered form under human adjudication and under value substitution, reported as a rate. We additionally report \emph{precision of accepted claims} on a stratified adjudicated sample, since accuracy and coverage can both rise while precision falls.
+
+\paragraph{Adjudication.} Two annotators with mathematical training label a stratified sample of 300 claims per condition for reduction soundness and render equivalence; disagreements are resolved by a third annotator. We report Cohen's $\kappa$ for both judgements and treat $\kappa<0.6$ as a failure of the rubric rather than of the annotators.
+
+\paragraph{Statistics.} Paired comparisons use McNemar's test on per-item correctness, with bootstrap confidence intervals over items; coverage differences are tested on the same paired items. Effect sizes are reported as absolute differences in rate, not as ratios.
+
+\paragraph{Budget and reproducibility.} Each condition is run with fixed decoding parameters, three seeds, and a fixed per-item token budget; prompts, IR fragments, adjudication sheets and the checking scripts are released so that the run can be repeated without the authors. Cost is dominated by the reduction calls, which is the framework's expected price and should be reported as such.
+
+\paragraph{Threats to validity.} Judge circularity (mitigated by independent annotators), fragment bias (a typed IR covers less of MATH than of GSM8K, which will depress coverage for the harder set), and reference-answer leakage into prompts. Each threat has a corresponding pre-registered check, listed in the released protocol.
+
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{Limitations.} The framework's costs are real and should not be understated. Designing an IR is expensive: types, semantics and constraints must be chosen per domain, and a representation general enough for competition mathematics is general enough to be hard to type. Mapping cost is the dominant runtime cost, since reduction cannot be amortised across items. Coverage is bounded by the fragment, and the fragment shrinks as problems become more original. Finally, the framework does not remove the interpretation dependency identified in \S\ref{sec:anchor}: a verified object is a proof of something, and the something is decided by the reduction.
+
+\paragraph{Extensions.} Two directions seem most promising. First, general reasoning beyond mathematics, where quantities, units and comparisons already admit typing; the risk is that non-mathematical claims often lack a canonical interpretation, which weakens anchoring. Second, agent architectures in which plan graphs are typed and constraint-checked, so that a plan's feasibility is decided before execution rather than observed afterwards.
+
+\paragraph{Ethics.} Verifiable grading is attractive and dangerous. A student is entitled to see and contest the reduction attributed to their answer; a system that grades without a renderable reduction should not be used for consequential decisions. The same caution applies to any deployment in which the certificate is shown to a non-expert: showing a green check without showing the statement that was checked is a form of false assurance.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Reliable AI reasoning requires a structured semantic layer. Verification is not a final step to be bolted onto a generator; it is the third of three layers whose middle layer decides what verification is about. We formalised that decomposition, argued with published evidence that the middle layer is the binding constraint, and proposed a typed intermediate representation, a generate--reduce--verify--render pipeline, a bidirectional consistency requirement with a measurable alignment loss, and an anchoring proposition that fixes the guarantee a verified object provides. We contributed a five-class failure taxonomy, a twelve-item checklist, and a replication protocol that reports coverage beside accuracy.
+
+The framework's most important claim is its most modest one: a certificate is only as trustworthy as the reduction that produced its subject, and that reduction must therefore be designed, audited and measured rather than assumed. Anything stronger would exceed what the layers can deliver.
+
+\paragraph{AI usage disclosure.} This paper was produced in an AI-assisted workflow. Literature was retrieved and then verified against primary sources by the author; two identifiers produced from memory by the language model were wrong and were corrected after checking against the publisher records (see the accompanying collaboration log). The framework, the taxonomy and the checklist were drafted by the author with model assistance and revised in three rounds; all claims attributed to cited work were checked against the cited text. No empirical results are reported, so no generated numbers are presented as findings.
+
+\appendix
+
+\section{ARC-12: Anchored Reduction Checklist}
+\label{app:arc}
+
+\noindent\textbf{Reduction call.}
+\begin{enumerate}[leftmargin=1.6em,itemsep=1pt]
+  \item Every quantifier has an explicit binder and an explicit domain.
+  \item Every domain is annotated finite/infinite and possibly-empty/nonempty.
+  \item Every constant is declared with a type before it is used.
+  \item Every side condition (non-negativity, integrality, distinctness, non-degeneracy) is recorded in $\Gamma$.
+\end{enumerate}
+
+\noindent\textbf{The object.}
+\begin{enumerate}[leftmargin=1.6em,itemsep=1pt,start=5]
+  \item The reduced term is well typed; no implicit coercion occurs.
+  \item Partiality is declared, and obligations generated by it are discharged or reported.
+  \item Steps are reduced as a dependency graph, not as independent sentences.
+  \item When the source is ambiguous, alternative reductions are retained.
+\end{enumerate}
+
+\noindent\textbf{The audit.}
+\begin{enumerate}[leftmargin=1.6em,itemsep=1pt,start=9]
+  \item The renderer is total on the fragment: every accepted term renders.
+  \item The round trip has been performed and its alignment loss recorded.
+  \item The judge of render equivalence is independent of the generator.
+  \item Coverage is reported beside accuracy; unverified claims are labelled as such.
+\end{enumerate}
+
+\section{IR grammar sketch}
+\label{app:grammar}
+
+\begin{verbatim}
+claim      ::= "claim" ident ":" formula
+formula    ::= atom | "forall" binder+ "." formula | "exists" binder+ "." formula
+             | formula ("/" | "\" | "->") formula
+binder     ::= "(" ident ":" type ("," ann)* ")"
+type       ::= "Nat" | "Int" | "Rat" | "Real" | "Set" type | "Fn" type "->" type
+ann        ::= "finite?" bool | "nonempty?" bool | "total?" bool
+constraint ::= expr (cmpop expr)*
+step       ::= "step" ident ":" tactic | "witness" ident ":=" expr
+check      ::= "check" ident "by" tactic ("using" ident*)?
+render     ::= "render" ident "->" string
+\end{verbatim}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
